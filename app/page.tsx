@@ -1,80 +1,51 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useReducer, useState } from "react";
-import { calculateBalances, findMinimumSettlements } from "@/lib/calculations";
+import { FormEvent, useEffect, useMemo, useState } from "react";
 import {
   createEqualShares,
   formatMoney,
   formatMoneyInput,
   parseMoney,
 } from "@/lib/money";
-import type { Expense, Person, SavedTrip, SplitType } from "@/lib/types";
-
-const STORAGE_KEY = "split-lkr-trip-v1";
+import type {
+  BackendSnapshot,
+  Balance,
+  Expense,
+  Person,
+  SettlementTransaction,
+  SplitType,
+} from "@/lib/types";
 
 type Tab = "members" | "expenses" | "balances" | "settle";
-
-interface State {
-  people: Person[];
-  expenses: Expense[];
-}
-
-type Action =
-  | { type: "hydrate"; state: State }
-  | { type: "addPerson"; person: Person }
-  | { type: "removePerson"; personId: string }
-  | { type: "saveExpense"; expense: Expense }
-  | { type: "deleteExpense"; expenseId: string }
-  | { type: "reset" };
-
-function reducer(state: State, action: Action): State {
-  switch (action.type) {
-    case "hydrate":
-      return action.state;
-    case "addPerson":
-      return { ...state, people: [...state.people, action.person] };
-    case "removePerson":
-      return {
-        ...state,
-        people: state.people.filter((person) => person.id !== action.personId),
-      };
-    case "saveExpense": {
-      const exists = state.expenses.some(
-        (expense) => expense.id === action.expense.id,
-      );
-      return {
-        ...state,
-        expenses: exists
-          ? state.expenses.map((expense) =>
-              expense.id === action.expense.id ? action.expense : expense,
-            )
-          : [action.expense, ...state.expenses],
-      };
-    }
-    case "deleteExpense":
-      return {
-        ...state,
-        expenses: state.expenses.filter(
-          (expense) => expense.id !== action.expenseId,
-        ),
-      };
-    case "reset":
-      return { people: [], expenses: [] };
-  }
-}
 
 function newId() {
   return crypto.randomUUID();
 }
 
-function isSavedTrip(value: unknown): value is SavedTrip {
-  if (!value || typeof value !== "object") return false;
-  const candidate = value as Partial<SavedTrip>;
-  return (
-    candidate.version === 1 &&
-    Array.isArray(candidate.people) &&
-    Array.isArray(candidate.expenses)
-  );
+const emptySnapshot: BackendSnapshot = {
+  people: [],
+  expenses: [],
+  balances: [],
+  settlements: [],
+};
+
+async function requestSnapshot(
+  url: string,
+  init?: RequestInit,
+): Promise<BackendSnapshot> {
+  const response = await fetch(url, {
+    ...init,
+    headers: init?.body
+      ? { "Content-Type": "application/json", ...init.headers }
+      : init?.headers,
+  });
+  const payload = (await response.json()) as BackendSnapshot & {
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(payload.error ?? "The server could not complete the request.");
+  }
+  return payload;
 }
 
 const tabItems: { id: Tab; label: string; step: string }[] = [
@@ -85,51 +56,24 @@ const tabItems: { id: Tab; label: string; step: string }[] = [
 ];
 
 export default function Home() {
-  const [state, dispatch] = useReducer(reducer, { people: [], expenses: [] });
+  const [state, setState] = useState<BackendSnapshot>(emptySnapshot);
   const [activeTab, setActiveTab] = useState<Tab>("members");
   const [hydrated, setHydrated] = useState(false);
+  const [serverError, setServerError] = useState("");
   const [memberName, setMemberName] = useState("");
   const [memberError, setMemberError] = useState("");
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [expenseDialogOpen, setExpenseDialogOpen] = useState(false);
 
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const saved: unknown = JSON.parse(raw);
-        if (isSavedTrip(saved)) {
-          dispatch({
-            type: "hydrate",
-            state: { people: saved.people, expenses: saved.expenses },
-          });
-        }
-      }
-    } catch {
-      localStorage.removeItem(STORAGE_KEY);
-    } finally {
-      setHydrated(true);
-    }
+    requestSnapshot("/api/state")
+      .then(setState)
+      .catch((error: Error) => setServerError(error.message))
+      .finally(() => setHydrated(true));
   }, []);
 
-  useEffect(() => {
-    if (!hydrated) return;
-    const saved: SavedTrip = {
-      version: 1,
-      people: state.people,
-      expenses: state.expenses,
-    };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
-  }, [hydrated, state]);
-
-  const balances = useMemo(
-    () => calculateBalances(state.people, state.expenses),
-    [state.people, state.expenses],
-  );
-  const settlements = useMemo(
-    () => findMinimumSettlements(balances),
-    [balances],
-  );
+  const balances = state.balances;
+  const settlements = state.settlements;
   const peopleById = useMemo(
     () => new Map(state.people.map((person) => [person.id, person])),
     [state.people],
@@ -143,7 +87,7 @@ export default function Home() {
     0,
   );
 
-  function addMember(event: FormEvent) {
+  async function addMember(event: FormEvent) {
     event.preventDefault();
     const name = memberName.trim().replace(/\s+/g, " ");
 
@@ -160,19 +104,38 @@ export default function Home() {
       return;
     }
 
-    dispatch({ type: "addPerson", person: { id: newId(), name } });
-    setMemberName("");
-    setMemberError("");
+    try {
+      setState(
+        await requestSnapshot("/api/people", {
+          method: "POST",
+          body: JSON.stringify({ name }),
+        }),
+      );
+      setMemberName("");
+      setMemberError("");
+      setServerError("");
+    } catch (error) {
+      setMemberError((error as Error).message);
+    }
   }
 
-  function removeMember(person: Person) {
+  async function removeMember(person: Person) {
     const isUsed = state.expenses.some(
       (expense) =>
         expense.paidById === person.id ||
         expense.shares.some((share) => share.personId === person.id),
     );
     if (isUsed) return;
-    dispatch({ type: "removePerson", personId: person.id });
+    try {
+      setState(
+        await requestSnapshot(`/api/people/${person.id}`, {
+          method: "DELETE",
+        }),
+      );
+      setServerError("");
+    } catch (error) {
+      setServerError((error as Error).message);
+    }
   }
 
   function openNewExpense() {
@@ -185,65 +148,109 @@ export default function Home() {
     setExpenseDialogOpen(true);
   }
 
-  function deleteExpense(expense: Expense) {
+  async function deleteExpense(expense: Expense) {
     if (window.confirm(`Delete “${expense.description}”?`)) {
-      dispatch({ type: "deleteExpense", expenseId: expense.id });
+      try {
+        setState(
+          await requestSnapshot(`/api/expenses/${expense.id}`, {
+            method: "DELETE",
+          }),
+        );
+        setServerError("");
+      } catch (error) {
+        setServerError((error as Error).message);
+      }
     }
   }
 
-  function loadExample() {
+  async function loadExample() {
     const people: Person[] = [
-      { id: "alice", name: "Alice" },
-      { id: "bob", name: "Bob" },
-      { id: "carol", name: "Carol" },
-      { id: "dave", name: "Dave" },
+      { id: "00000000-0000-4000-8000-000000000001", name: "Alice" },
+      { id: "00000000-0000-4000-8000-000000000002", name: "Bob" },
+      { id: "00000000-0000-4000-8000-000000000003", name: "Carol" },
+      { id: "00000000-0000-4000-8000-000000000004", name: "Dave" },
     ];
+    const [alice, bob, carol, dave] = people.map((person) => person.id);
     const expenses: Expense[] = [
       {
-        id: "example-dinner",
+        id: "10000000-0000-4000-8000-000000000001",
         description: "Trip booking",
         amountCents: 1_200_000,
-        paidById: "alice",
+        paidById: alice,
         splitType: "equal",
         shares: createEqualShares(1_200_000, people.map((person) => person.id)),
         createdAt: "2026-08-12T09:00:00.000Z",
       },
       {
-        id: "example-hotel",
+        id: "10000000-0000-4000-8000-000000000002",
         description: "Hotel",
         amountCents: 1_000_000,
-        paidById: "carol",
+        paidById: carol,
         splitType: "exact",
         shares: [
-          { personId: "alice", amountCents: 333_333 },
-          { personId: "bob", amountCents: 333_333 },
-          { personId: "dave", amountCents: 333_334 },
+          { personId: alice, amountCents: 333_333 },
+          { personId: bob, amountCents: 333_333 },
+          { personId: dave, amountCents: 333_334 },
         ],
         createdAt: "2026-08-12T10:00:00.000Z",
       },
       {
-        id: "example-gas",
+        id: "10000000-0000-4000-8000-000000000003",
         description: "Gas",
         amountCents: 600_000,
-        paidById: "dave",
+        paidById: dave,
         splitType: "equal",
-        shares: createEqualShares(600_000, ["dave", "bob"]),
+        shares: createEqualShares(600_000, [dave, bob]),
         createdAt: "2026-08-12T11:00:00.000Z",
       },
     ];
-    dispatch({ type: "hydrate", state: { people, expenses } });
-    setActiveTab("balances");
+    try {
+      setState(
+        await requestSnapshot("/api/state", {
+          method: "PUT",
+          body: JSON.stringify({ people, expenses }),
+        }),
+      );
+      setActiveTab("balances");
+      setServerError("");
+    } catch (error) {
+      setServerError((error as Error).message);
+    }
   }
 
-  function resetTrip() {
+  async function resetTrip() {
     if (
       window.confirm(
-        "Reset this trip? All members and expenses saved on this device will be removed.",
+        "Reset this trip? All members and expenses in the local database will be removed.",
       )
     ) {
-      dispatch({ type: "reset" });
-      setActiveTab("members");
+      try {
+        setState(await requestSnapshot("/api/state", { method: "DELETE" }));
+        setActiveTab("members");
+        setServerError("");
+      } catch (error) {
+        setServerError((error as Error).message);
+      }
     }
+  }
+
+  async function saveExpense(expense: Expense) {
+    const isEditing = state.expenses.some((item) => item.id === expense.id);
+    const url = isEditing ? `/api/expenses/${expense.id}` : "/api/expenses";
+    const { description, amountCents, paidById, splitType, shares } = expense;
+    const snapshot = await requestSnapshot(url, {
+      method: isEditing ? "PATCH" : "POST",
+      body: JSON.stringify({
+        description,
+        amountCents,
+        paidById,
+        splitType,
+        shares,
+      }),
+    });
+    setState(snapshot);
+    setServerError("");
+    setExpenseDialogOpen(false);
   }
 
   if (!hydrated) {
@@ -303,6 +310,12 @@ export default function Home() {
       </nav>
 
       <section className="workspace">
+        {serverError && (
+          <div className="server-error" role="alert">
+            <strong>Backend error</strong>
+            <span>{serverError}</span>
+          </div>
+        )}
         {activeTab === "members" && (
           <MembersTab
             people={state.people}
@@ -345,8 +358,8 @@ export default function Home() {
       </section>
 
       <footer>
-        <span>Stored only on this device</span>
-        <span>All calculations use integer cents</span>
+        <span>Persisted by the local SQLite backend</span>
+        <span>Balances and settlements calculated on the server</span>
       </footer>
 
       {expenseDialogOpen && (
@@ -355,10 +368,7 @@ export default function Home() {
           people={state.people}
           initialExpense={editingExpense}
           onClose={() => setExpenseDialogOpen(false)}
-          onSave={(expense) => {
-            dispatch({ type: "saveExpense", expense });
-            setExpenseDialogOpen(false);
-          }}
+          onSave={saveExpense}
         />
       )}
     </main>
@@ -472,7 +482,7 @@ function ExpensesTab({ people, expenses, peopleById, openNewExpense, openEditExp
   );
 }
 
-function BalancesTab({ balances, totalOutstanding, hasExpenses, goToExpenses }: { balances: ReturnType<typeof calculateBalances>; totalOutstanding: number; hasExpenses: boolean; goToExpenses: () => void }) {
+function BalancesTab({ balances, totalOutstanding, hasExpenses, goToExpenses }: { balances: Balance[]; totalOutstanding: number; hasExpenses: boolean; goToExpenses: () => void }) {
   const balanceTotal = balances.reduce((sum, balance) => sum + balance.amountCents, 0);
   return (
     <div className="tab-layout">
@@ -503,7 +513,7 @@ function BalancesTab({ balances, totalOutstanding, hasExpenses, goToExpenses }: 
   );
 }
 
-function SettlementTab({ settlements, peopleById, hasExpenses, goToExpenses }: { settlements: ReturnType<typeof findMinimumSettlements>; peopleById: Map<string, Person>; hasExpenses: boolean; goToExpenses: () => void }) {
+function SettlementTab({ settlements, peopleById, hasExpenses, goToExpenses }: { settlements: SettlementTransaction[]; peopleById: Map<string, Person>; hasExpenses: boolean; goToExpenses: () => void }) {
   return (
     <div className="tab-layout">
       <div className="section-heading heading-with-action">
@@ -547,7 +557,7 @@ function EmptyState({ title, copy, actionLabel, onAction }: { title: string; cop
   );
 }
 
-interface ExpenseFormProps { people: Person[]; initialExpense: Expense | null; onClose: () => void; onSave: (expense: Expense) => void; }
+interface ExpenseFormProps { people: Person[]; initialExpense: Expense | null; onClose: () => void; onSave: (expense: Expense) => Promise<void>; }
 
 function ExpenseForm({ people, initialExpense, onClose, onSave }: ExpenseFormProps) {
   const [description, setDescription] = useState(initialExpense?.description ?? "");
@@ -557,6 +567,7 @@ function ExpenseForm({ people, initialExpense, onClose, onSave }: ExpenseFormPro
   const [selectedIds, setSelectedIds] = useState<string[]>(initialExpense?.shares.map((share) => share.personId) ?? people.map((person) => person.id));
   const [exactValues, setExactValues] = useState<Record<string, string>>(() => Object.fromEntries(initialExpense?.shares.map((share) => [share.personId, formatMoneyInput(share.amountCents)]) ?? people.map((person) => [person.id, ""])));
   const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
 
   const amountCents = parseMoney(amount);
   const equalPreview = amountCents && selectedIds.length > 0 ? createEqualShares(amountCents, selectedIds) : [];
@@ -568,7 +579,7 @@ function ExpenseForm({ people, initialExpense, onClose, onSave }: ExpenseFormPro
     setSelectedIds((current) => current.includes(personId) ? current.filter((id) => id !== personId) : [...current, personId]);
   }
 
-  function submit(event: FormEvent) {
+  async function submit(event: FormEvent) {
     event.preventDefault();
     const cleanDescription = description.trim();
     const parsedAmount = parseMoney(amount);
@@ -587,7 +598,13 @@ function ExpenseForm({ people, initialExpense, onClose, onSave }: ExpenseFormPro
       if (shareTotal !== parsedAmount) { setError(`Exact shares must total ${formatMoney(parsedAmount)}. They currently total ${formatMoney(shareTotal)}.`); return; }
     }
 
-    onSave({ id: initialExpense?.id ?? newId(), description: cleanDescription, amountCents: parsedAmount, paidById, splitType, shares, createdAt: initialExpense?.createdAt ?? new Date().toISOString() });
+    setSaving(true);
+    try {
+      await onSave({ id: initialExpense?.id ?? newId(), description: cleanDescription, amountCents: parsedAmount, paidById, splitType, shares, createdAt: initialExpense?.createdAt ?? new Date().toISOString() });
+    } catch (saveError) {
+      setError((saveError as Error).message);
+      setSaving(false);
+    }
   }
 
   return (
@@ -595,7 +612,7 @@ function ExpenseForm({ people, initialExpense, onClose, onSave }: ExpenseFormPro
       <section className="expense-dialog" role="dialog" aria-modal="true" aria-labelledby="expense-dialog-title" onMouseDown={(event) => event.stopPropagation()}>
         <div className="dialog-header">
           <div><p className="eyebrow">EXPENSE LEDGER</p><h3 id="expense-dialog-title">{initialExpense ? "Edit expense" : "Add an expense"}</h3></div>
-          <button className="icon-button dialog-close" type="button" onClick={onClose} aria-label="Close expense form">×</button>
+          <button className="icon-button dialog-close" type="button" onClick={onClose} aria-label="Close expense form" disabled={saving}>×</button>
         </div>
         <form onSubmit={submit}>
           <div className="form-grid two-fields">
@@ -629,7 +646,7 @@ function ExpenseForm({ people, initialExpense, onClose, onSave }: ExpenseFormPro
           {splitType === "equal" && amountCents && selectedIds.length > 0 ? <p className="rounding-note">Remainder cents are assigned in the displayed member order, so shares always total exactly {formatMoney(amountCents)}.</p> : null}
           {splitType === "exact" && amountCents ? <div className={difference === 0 ? "allocation valid" : "allocation"}><span>Allocated {formatMoney(exactAllocated)}</span><strong>{difference === 0 ? "Matches total" : difference > 0 ? `${formatMoney(difference)} remaining` : `${formatMoney(Math.abs(difference))} over`}</strong></div> : null}
           {error && <p className="form-error" role="alert">{error}</p>}
-          <div className="dialog-actions"><button className="button" type="button" onClick={onClose}>Cancel</button><button className="button button-primary" type="submit">{initialExpense ? "Save changes" : "Add expense"}</button></div>
+          <div className="dialog-actions"><button className="button" type="button" onClick={onClose} disabled={saving}>Cancel</button><button className="button button-primary" type="submit" disabled={saving}>{saving ? "Saving…" : initialExpense ? "Save changes" : "Add expense"}</button></div>
         </form>
       </section>
     </div>

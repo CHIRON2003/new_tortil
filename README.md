@@ -1,6 +1,16 @@
 # SplitLKR
 
-A single-session expense splitter for groups travelling in Sri Lanka. Add members, record expenses, inspect running balances, and generate a mathematically minimum settlement plan in LKR.
+SplitLKR is a single-group expense splitter for trips in Sri Lanka. It records shared expenses in LKR, maintains running balances, and produces a mathematically minimum settlement plan.
+
+## Technology
+
+- Next.js App Router and TypeScript
+- React frontend
+- Next.js Route Handlers for the backend API
+- SQLite through `better-sqlite3`
+- Vitest-ready test configuration
+
+There is no login because the brief describes a single-session tool rather than a multi-user service.
 
 ## Run locally
 
@@ -20,40 +30,91 @@ npm run build
 npm start
 ```
 
-No environment variables, database, or API keys are required.
+The database is created automatically at `.data/expense-splitter.db`. No `.env` file, database server, or API key is required.
 
-## Features
+## Architecture
 
-- Add and remove group members
-- Add, edit, and delete expenses
-- Equal splits across selected members
-- Exact-amount splits with total validation
-- Running net balances
-- Exact minimum-transaction settlement plan
-- Deterministic cent-level rounding
-- Browser-local persistence
-- Responsive desktop and mobile interface
+```text
+React frontend
+    ↓ HTTP/JSON
+Next.js Route Handlers
+    ↓ validation and transactions
+SQLite expense ledger
+    ↓
+Server-side balance and settlement engine
+```
+
+The frontend does not calculate authoritative balances and does not write directly to storage. Every successful API mutation returns a new canonical snapshot containing people, expenses, balances, and settlements.
+
+## API
+
+```text
+GET     /api/state
+PUT     /api/state
+DELETE  /api/state
+POST    /api/people
+DELETE  /api/people/:personId
+POST    /api/expenses
+PATCH   /api/expenses/:expenseId
+DELETE  /api/expenses/:expenseId
+```
+
+`PUT /api/state` supports the built-in required scenario and future import functionality. All other changes use individual CRUD routes.
 
 ## Persistence decision
 
-The application uses `localStorage` as its source of truth. This was chosen because the brief describes a single-session tool with no accounts and explicitly prioritizes split and settlement correctness over infrastructure.
+The application uses a local SQLite database. This provides a proper server-owned backend while keeping infrastructure small enough that most effort remains focused on split and settlement correctness.
 
-The people and expense ledger are stored under a versioned browser key and restored after a refresh or browser restart. Data remains on the current browser and device. The **Reset trip** action clears the saved trip.
+Advantages:
 
-Consequences of this choice:
+- Durable data across browser refreshes and restarts
+- Server-side validation and database constraints
+- Atomic expense/share writes
+- No external service or credentials
+- Easy setup for reviewers
 
-- No backend, database, login, `.env` file, or API keys are needed.
-- The application can be deployed as a simple Next.js site.
-- Trips are not synchronized or shared across devices.
-- Clearing site data removes the saved trip.
+Trade-offs:
 
-For the requested scope, these trade-offs keep attention on financial correctness rather than infrastructure.
+- The database belongs to the machine running the Next.js server.
+- It is intended for one group rather than multiple accounts.
+- A serverless deployment with an ephemeral filesystem would require replacing SQLite with hosted PostgreSQL or another durable provider.
+
+## Data model
+
+```text
+people
+├── id
+├── name
+├── normalized_name
+└── created_at
+
+expenses
+├── id
+├── description
+├── amount_cents
+├── paid_by_person_id
+├── split_type
+├── created_at
+└── updated_at
+
+expense_shares
+├── expense_id
+├── person_id
+├── position
+└── amount_cents
+```
+
+Foreign keys prevent dangling payers or participants. Expense shares are removed automatically when their expense is deleted. A referenced member cannot be removed until their expenses are edited or deleted.
 
 ## Money and rounding
 
-All amounts are converted to integer cents before calculation. For example, `Rs. 3,333.34` is stored as `333334` cents. Floating-point rupee values are never used for accounting.
+All values are converted to integer cents before calculation:
 
-For an equal split, the base share is calculated with integer division. Any remainder cents are distributed one at a time in participant order:
+```text
+Rs. 3,333.34 → 333334 cents
+```
+
+For equal splits, integer division creates the base share and remainder cents are distributed one at a time in participant order:
 
 ```text
 Rs. 100.00 / 3
@@ -64,45 +125,36 @@ Shares: Rs. 33.34, Rs. 33.33, Rs. 33.33
 Total:  Rs. 100.00
 ```
 
-Exact splits are saved only when their shares add up to the expense total exactly.
+The backend validates that exact shares total the expense and that equal shares match the canonical rounded allocation.
 
-## Balance calculation
+## Running balances
 
-Every person starts at zero. For each expense:
+For every expense:
 
 ```text
 payer balance += expense amount
 each participant balance -= their share
 ```
 
-A positive balance means the member should receive money. A negative balance means the member owes money. Because every expense's shares equal its amount, all member balances always sum to zero.
+Positive balances receive money and negative balances pay. Since every expense's shares equal its amount, all balances reconcile to zero.
 
-Balances are derived from the complete expense ledger whenever a person or expense changes. They are not stored separately, preventing stale values after edits or deletions.
+Balances are recalculated from the complete database ledger after every mutation. They are never persisted separately, which prevents stale derived values after edits or deletions.
 
 ## Minimum settlement algorithm
 
-The optimizer removes zero balances and uses subset dynamic programming to find the maximum number of disjoint zero-sum groups. If `n` people with non-zero balances can be partitioned into `g` zero-sum groups, the exact minimum number of payments is:
+The backend removes zero balances and uses subset dynamic programming to maximize the number of disjoint zero-sum groups. If `n` non-zero members can be partitioned into `g` zero-sum groups, the exact minimum payment count is:
 
 ```text
 n - g
 ```
 
-Each group is settled by matching its remaining debtors and creditors. One member may send or receive multiple payments. The algorithm minimizes the total number of payments, not the number of payments per person.
+Each group is then settled by matching remaining debtors with creditors. One person may participate in several payments; the algorithm minimizes the total number of payments.
 
-The exact optimizer uses `O(n × 2ⁿ)` time and `O(2ⁿ)` memory. This is appropriate for ordinary trip groups but, like all exact solutions to this combinatorial problem, becomes expensive for unusually large groups.
-
-## Assumptions
-
-- The only currency is LKR.
-- Names are unique within a trip, case-insensitively.
-- The payer may be included in or excluded from a split.
-- A member referenced by an expense cannot be removed until that expense is edited or deleted.
-- Settlement output represents payments to make; the app does not track whether an external bank transfer was completed.
-- More than one different settlement plan may have the same minimum transaction count.
+Complexity is `O(n × 2ⁿ)` time and `O(2ⁿ)` memory. This is appropriate for ordinary trip groups but becomes expensive for unusually large groups, as expected for exact transaction minimization.
 
 ## Required scenario
 
-The built-in sample loads Alice, Bob, Carol, and Dave with the three expenses from the brief. The expected balances are:
+The built-in sample produces:
 
 ```text
 Alice: +Rs. 5,666.67
@@ -112,16 +164,25 @@ Dave:  -Rs. 3,333.34
 Total:  Rs. 0.00
 ```
 
-The minimum settlement contains three payments.
+The backend returns exactly three settlement payments.
+
+## Assumptions
+
+- LKR is the only currency.
+- The application manages one group.
+- Member names are unique, case-insensitively.
+- The payer may be included in or excluded from a split.
+- Settlement output is a recommendation; external transfers are not tracked.
+- Different payment plans may have the same minimum transaction count.
 
 ## With more time
 
-- Move the exact optimizer into a Web Worker for unusually large groups
-- Add import/export of a trip as JSON
-- Add optional percentage splits
-- Add stronger accessibility and end-to-end coverage
-- Add an optional shareable backend mode without changing the local-first default
+- Move the exact optimizer into a worker thread for unusually large groups
+- Add JSON import/export
+- Add percentage splits
+- Add optional accounts and multiple trips
+- Replace local SQLite with hosted PostgreSQL for distributed deployment
 
 ## Incomplete
 
-The core requested functionality is implemented. Cross-device synchronization and collaborative editing are intentionally excluded because they require identity and backend infrastructure outside the stated single-session scope.
+The requested single-group workflow is complete. Authentication, cross-device collaboration, and tracking completed bank transfers are intentionally outside the stated scope.

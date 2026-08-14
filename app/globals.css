@@ -255,6 +255,19 @@ p {
   box-shadow: var(--shadow);
 }
 
+.server-error {
+  margin-bottom: 24px;
+  padding: 13px 15px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--negative);
+  background: var(--negative-soft);
+  border: 1px solid #ddb0a6;
+  border-radius: 10px;
+  font-size: 0.84rem;
+}
+
 .tab-layout {
   animation: enter 180ms ease-out;
 }

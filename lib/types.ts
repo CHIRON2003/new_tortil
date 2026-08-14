@@ -32,8 +32,9 @@ export interface SettlementTransaction {
   amountCents: number;
 }
 
-export interface SavedTrip {
-  version: 1;
+export interface BackendSnapshot {
   people: Person[];
   expenses: Expense[];
+  balances: Balance[];
+  settlements: SettlementTransaction[];
 }

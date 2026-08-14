@@ -14,3 +14,4 @@ Creating turbopack project {
  GET / 200 in 1233ms (next.js: 1086ms, application-code: 147ms)
  GET / 200 in 123ms (next.js: 31ms, application-code: 92ms)
  GET / 200 in 44ms (next.js: 9ms, application-code: 36ms)
+ GET / 200 in 56ms (next.js: 12ms, application-code: 44ms)

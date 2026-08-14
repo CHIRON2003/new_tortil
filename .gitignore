@@ -12,6 +12,7 @@
 
 # testing
 /coverage
+/.data/
 
 # next.js
 /.next/
@@ -24,6 +25,7 @@
 
 # debug
 npm-debug.log*
+dev-server*.log
 yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
