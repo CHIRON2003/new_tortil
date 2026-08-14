@@ -1,0 +1,16 @@
+
+> expense-splitter@0.1.0 dev
+> next dev
+
+▲ Next.js 16.2.6 (Turbopack)
+- Local:         http://localhost:3000
+- Network:       http://192.168.56.1:3000
+✓ Ready in 1230ms
+Creating turbopack project {
+  dir: 'C:\\Users\\chira\\OneDrive\\Desktop\\Banking-Management-System-main\\new_tortil',
+  testMode: true
+}
+
+ GET / 200 in 1233ms (next.js: 1086ms, application-code: 147ms)
+ GET / 200 in 123ms (next.js: 31ms, application-code: 92ms)
+ GET / 200 in 44ms (next.js: 9ms, application-code: 36ms)
